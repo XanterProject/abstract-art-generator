@@ -7,4 +7,5 @@ unit = min(W, H) / 1000, поэтому картинка выглядит оди
 * scope="element": target — Patch (фигура); возвращает список Patch, которые кладутся ПОД фигуру
   (тень, свечение); Patch.mode='add' — аддитивное смешивание.
 * scope="global":  target — PIL.Image RGB (весь холст); возвращает PIL.Image RGB.
+  Если эффект двигает пиксели, он объявляет move_ids — как двигать карту фигур (см. registry.register_effect).
 """

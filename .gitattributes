@@ -1,0 +1,3 @@
+# Общие с BassBlizzard файлы: должны совпадать побайтово
+docs/shape-map.md -text
+tests/shape_map/** -text

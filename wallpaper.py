@@ -116,10 +116,24 @@ def list_monitors(dw) -> list[tuple[str, int, int]]:
 
 
 # ---------- генерация ----------
+def _png_info(tracker, size):
+    """Чанк с картой фигур для PNG или None, если карта не получилась (обои важнее)."""
+    from PIL.PngImagePlugin import PngInfo
+    from shape_map import CHUNK
+    try:
+        info = PngInfo()
+        info.add(CHUNK, tracker.encode(size))
+        return info
+    except Exception as e:  # noqa: BLE001
+        log(f"карта фигур не записана: {type(e).__name__}: {e}")
+        return None
+
+
 def generate_for_monitors(cfg: dict, monitors) -> list[Path]:
     from batch import BatchSpec, build_config
     import palettes
     from core import generate
+    from shape_map import ShapeTracker
 
     palette = cfg["palette"]
     if cfg.get("color") is None and cfg.get("hue") is None and palette in (None, "random"):
@@ -133,9 +147,11 @@ def generate_for_monitors(cfg: dict, monitors) -> list[Path]:
                          scheme=cfg["scheme"], dominance=cfg["dominance"], bg=cfg["bg"],
                          shapes=tuple(cfg["shapes"]), effects=cfg["effects"] or "none",
                          variations=cfg["variations"])
-        img, _ = generate(build_config(spec, seed), seed)
+        tracker = ShapeTracker()
+        img, _ = generate(build_config(spec, seed), seed, tracker)
         path = OUT_DIR / f"wp_{stamp}_m{idx}_s{seed}.png"
-        img.save(path, "PNG", compress_level=1)  # быстрее сжатие — меньше нагрузка на CPU
+        # быстрее сжатие — меньше нагрузка на CPU
+        img.save(path, "PNG", compress_level=1, pnginfo=_png_info(tracker, img.size))
         paths.append(path)
     return paths
 

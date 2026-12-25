@@ -89,8 +89,10 @@ def _pick_shapes(rng, n: int, allowed: tuple[str, ...]):
     return [infos[int(i)] for i in rng.choice(len(infos), size=n, p=p)]
 
 
-def generate(cfg: Config, seed: int) -> tuple[Image.Image, dict]:
-    """Генерирует одно изображение. Результат полностью определяется (cfg, seed)."""
+def generate(cfg: Config, seed: int, tracker=None) -> tuple[Image.Image, dict]:
+    """Генерирует одно изображение. Результат полностью определяется (cfg, seed).
+
+    tracker (shape_map.ShapeTracker) попутно собирает карту фигур и на изображение не влияет."""
     registry.load_plugins()
     rng = np.random.default_rng(seed)
     W, H = cfg.size
@@ -105,13 +107,16 @@ def generate(cfg: Config, seed: int) -> tuple[Image.Image, dict]:
     for info in _pick_shapes(rng, n, cfg.shape_types):
         m = info.fn(rng, W, H, unit)
         if m is not None:
-            masks.append(m)
-    masks.sort(key=lambda m: m.area, reverse=True)  # крупные — на задний план
+            masks.append((m, info.name))
+    masks.sort(key=lambda m: m[0].area, reverse=True)  # крупные — на задний план
 
     element_fx = [(registry.EFFECTS[n_].fn, p) for n_, p in cfg.effects if registry.EFFECTS[n_].scope == SCOPE_ELEMENT]
-    global_fx = [(registry.EFFECTS[n_].fn, p) for n_, p in cfg.effects if registry.EFFECTS[n_].scope == SCOPE_GLOBAL]
+    global_fx = [(registry.EFFECTS[n_], p) for n_, p in cfg.effects if registry.EFFECTS[n_].scope == SCOPE_GLOBAL]
 
-    for mask in masks:
+    if tracker is not None:
+        tracker.start(cfg.size, masks)
+
+    for mask, _ in masks:
         patch = fill_mask(mask, palette, rng)
         for fn, params in element_fx:
             for under in fn(patch, rng, unit, **params):
@@ -119,8 +124,10 @@ def generate(cfg: Config, seed: int) -> tuple[Image.Image, dict]:
         composite(canvas, patch)
 
     result = canvas.convert("RGB")
-    for fn, params in global_fx:
-        result = fn(result, rng, unit, **params)
+    for effect, params in global_fx:
+        if tracker is not None:
+            tracker.move(effect, rng, unit, params)  # до эффекта: карте нужно то же состояние rng
+        result = effect.fn(result, rng, unit, **params)
 
     meta = {
         "seed": seed,

@@ -26,6 +26,7 @@ class EffectInfo:
     name: str
     fn: Callable
     scope: str
+    move_ids: Callable | None = None   # как эффект двигает карту фигур; None — фигуры остаются на местах
 
 
 SHAPES: dict[str, ShapeInfo] = {}
@@ -40,12 +41,17 @@ def register_shape(name: str, weight: float = 1.0):
     return deco
 
 
-def register_effect(name: str, scope: str = SCOPE_GLOBAL):
+def register_effect(name: str, scope: str = SCOPE_GLOBAL, move_ids: Callable | None = None):
+    """move_ids(ids, rng, unit, **params) нужен глобальному эффекту, который двигает пиксели: он возвращает
+    карту фигур (массив uint8 H x W, 0 — фон) после того же сдвига, без сглаживания. rng — копия генератора
+    в том же состоянии, что у эффекта; params — все параметры эффекта, включая значения по умолчанию."""
     if scope not in (SCOPE_ELEMENT, SCOPE_GLOBAL):
         raise ValueError(f"unknown effect scope: {scope}")
+    if move_ids is not None and scope != SCOPE_GLOBAL:
+        raise ValueError("move_ids is only for global effects")
 
     def deco(fn):
-        EFFECTS[name] = EffectInfo(name, fn, scope)
+        EFFECTS[name] = EffectInfo(name, fn, scope, move_ids)
         return fn
     return deco
 

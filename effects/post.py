@@ -32,10 +32,8 @@ def vignette(img, rng, unit, strength=0.55, start=0.35):
     return Image.fromarray(np.clip(out, 0, 255).astype(np.uint8), "RGB")
 
 
-@register_effect("warp", SCOPE_GLOBAL)
-def warp(img, rng, unit, amount=40.0, cells=10):
-    """Плавное «жидкое» искажение (сетка смещений + MESH-трансформация)."""
-    w, h = img.size
+def _warp_mesh(w, h, rng, unit, amount, cells):
+    """Сетка смещений для Image.transform(MESH)."""
     n = max(int(cells), 3)
     coarse = rng.uniform(-1, 1, (4, 4, 2))
     ts = np.linspace(0, 3, n + 1)
@@ -55,7 +53,20 @@ def warp(img, rng, unit, amount=40.0, cells=10):
                 return (float(xs[ii] + disp[jj, ii, 0]), float(ys[jj] + disp[jj, ii, 1]))
             quad = (*src(i, j), *src(i, j + 1), *src(i + 1, j + 1), *src(i + 1, j))
             mesh.append(((int(round(xs[i])), int(round(ys[j])), int(round(xs[i + 1])), int(round(ys[j + 1]))), quad))
-    return img.transform((w, h), Image.Transform.MESH, mesh, resample=Image.Resampling.BILINEAR)
+    return mesh
+
+
+def _warp_ids(ids, rng, unit, amount, cells):
+    img = Image.fromarray(ids)
+    mesh = _warp_mesh(*img.size, rng, unit, amount, cells)
+    return np.asarray(img.transform(img.size, Image.Transform.MESH, mesh, resample=Image.Resampling.NEAREST))
+
+
+@register_effect("warp", SCOPE_GLOBAL, move_ids=_warp_ids)
+def warp(img, rng, unit, amount=40.0, cells=10):
+    """Плавное «жидкое» искажение (сетка смещений + MESH-трансформация)."""
+    mesh = _warp_mesh(*img.size, rng, unit, amount, cells)
+    return img.transform(img.size, Image.Transform.MESH, mesh, resample=Image.Resampling.BILINEAR)
 
 
 @register_effect("hue_shift", SCOPE_GLOBAL)

@@ -36,23 +36,60 @@ def _remap(arr: np.ndarray, sx: np.ndarray, sy: np.ndarray) -> np.ndarray:
     return out
 
 
+def _remap_ids(ids: np.ndarray, sx: np.ndarray, sy: np.ndarray) -> np.ndarray:
+    """То же для карты фигур (H, W): номер ближайшего пикселя, без смешивания."""
+    h, w = ids.shape
+    flat = ids.ravel()
+    out = np.empty(sx.shape, dtype=ids.dtype)
+    for i in range(0, sx.shape[0], 64):
+        x = (np.clip(sx[i:i + 64], 0, w - 1) + 0.5).astype(np.int32)
+        y = (np.clip(sy[i:i + 64], 0, h - 1) + 0.5).astype(np.int32)
+        out[i:i + 64] = np.take(flat, y * w + x)
+    return out
+
+
+_kept: dict = {}
+
+
+def _coords(fn, *args, keep: bool = False):
+    """fn(*args) -> (sx, sy). Координаты для карты и для картинки одни и те же, а считать их дорого:
+    карта идёт первой и оставляет их (keep) эффекту, тот забирает."""
+    key = (fn, *args)
+    result = _kept.pop(key, None) or fn(*args)
+    _kept.clear()
+    if keep:
+        _kept[key] = result
+    return result
+
+
 def _grid(w: int, h: int):
     return np.meshgrid(np.arange(w, dtype=np.float32), np.arange(h, dtype=np.float32))
 
 
-@register_effect("glitch", SCOPE_GLOBAL)
-def glitch(img, rng, unit, slices=14, max_shift=60.0, channel_shift=8.0):
-    """Цифровой сбой: горизонтальные полосы сдвигаются, цветовые каналы расходятся."""
-    arr = np.asarray(img).copy()
-    h, w = arr.shape[:2]
+def _glitch_bands(h, rng, unit, slices, max_shift):
+    """Случайные полосы глитча: (строки, сдвиг, номер отъехавшего цветового канала или None)."""
     for _ in range(max(int(slices), 0)):
         sh = max(int(rng.uniform(0.005, 0.06) * h), 1)
         y = int(rng.integers(0, max(h - sh, 1)))
         dx = int(rng.uniform(-1, 1) * max_shift * unit)
-        arr[y:y + sh] = np.roll(arr[y:y + sh], dx, axis=1)
-        if rng.random() < 0.4:
-            c = int(rng.integers(0, 3))
-            arr[y:y + sh, :, c] = np.roll(arr[y:y + sh, :, c], int(channel_shift * unit * 2), axis=1)
+        yield slice(y, y + sh), dx, int(rng.integers(0, 3)) if rng.random() < 0.4 else None
+
+
+def _glitch_ids(ids, rng, unit, slices, max_shift, channel_shift):
+    ids = ids.copy()
+    for rows, dx, _ in _glitch_bands(ids.shape[0], rng, unit, slices, max_shift):
+        ids[rows] = np.roll(ids[rows], dx, axis=1)
+    return ids  # расхождение каналов фигуры не двигает
+
+
+@register_effect("glitch", SCOPE_GLOBAL, move_ids=_glitch_ids)
+def glitch(img, rng, unit, slices=14, max_shift=60.0, channel_shift=8.0):
+    """Цифровой сбой: горизонтальные полосы сдвигаются, цветовые каналы расходятся."""
+    arr = np.asarray(img).copy()
+    for rows, dx, c in _glitch_bands(arr.shape[0], rng, unit, slices, max_shift):
+        arr[rows] = np.roll(arr[rows], dx, axis=1)
+        if c is not None:
+            arr[rows, :, c] = np.roll(arr[rows, :, c], int(channel_shift * unit * 2), axis=1)
     s = int(round(channel_shift * unit))
     if s:
         arr[..., 0] = np.roll(arr[..., 0], s, axis=1)
@@ -60,11 +97,8 @@ def glitch(img, rng, unit, slices=14, max_shift=60.0, channel_shift=8.0):
     return Image.fromarray(arr, "RGB")
 
 
-@register_effect("kaleidoscope", SCOPE_GLOBAL)
-def kaleidoscope(img, rng, unit, segments=6, rotation=0.0, zoom=1.0):
-    """Калейдоскоп: сектор исходного изображения зеркально повторяется вокруг центра."""
-    arr = np.asarray(img, dtype=np.float32)
-    h, w = arr.shape[:2]
+def _kaleidoscope_coords(w, h, segments, rotation, zoom):
+    """Откуда калейдоскоп берёт каждый пиксель: (sx, sy)."""
     xs, ys = _grid(w, h)
     cx, cy = w / 2.0, h / 2.0
     dx, dy = xs - cx, ys - cy
@@ -74,7 +108,19 @@ def kaleidoscope(img, rng, unit, segments=6, rotation=0.0, zoom=1.0):
     a = np.arctan2(dy, dx) - rot
     a = np.abs(((a + seg) % (2 * seg)) - seg) + rot   # зеркальное сворачивание
     r = r / max(zoom, 0.1)
-    return _to_img(_remap(arr, cx + r * np.cos(a), cy + r * np.sin(a)))
+    return cx + r * np.cos(a), cy + r * np.sin(a)
+
+
+def _kaleidoscope_ids(ids, rng, unit, segments, rotation, zoom):
+    h, w = ids.shape
+    return _remap_ids(ids, *_coords(_kaleidoscope_coords, w, h, segments, rotation, zoom, keep=True))
+
+
+@register_effect("kaleidoscope", SCOPE_GLOBAL, move_ids=_kaleidoscope_ids)
+def kaleidoscope(img, rng, unit, segments=6, rotation=0.0, zoom=1.0):
+    """Калейдоскоп: сектор исходного изображения зеркально повторяется вокруг центра."""
+    arr = np.asarray(img, dtype=np.float32)
+    return _to_img(_remap(arr, *_coords(_kaleidoscope_coords, *img.size, segments, rotation, zoom)))
 
 
 @register_effect("light_rays", SCOPE_GLOBAL)
@@ -102,18 +148,28 @@ def light_rays(img, rng, unit, threshold=150.0, length=0.6, intensity=0.8, x=-1.
     return _to_img(out)
 
 
-@register_effect("ripple", SCOPE_GLOBAL)
-def ripple(img, rng, unit, amplitude=14.0, wavelength=140.0, angle=0.0):
-    """Волнистая рябь: синусоидальное смещение пикселей поперёк направления angle (градусы)."""
-    arr = np.asarray(img, dtype=np.float32)
-    h, w = arr.shape[:2]
+def _ripple_coords(w, h, phase, unit, amplitude, wavelength, angle):
+    """Откуда рябь берёт каждый пиксель: (sx, sy)."""
     xs, ys = _grid(w, h)
     th = np.radians(angle)
     ux, uy = np.float32(np.cos(th)), np.float32(np.sin(th))
-    phase = rng.uniform(0, 2 * np.pi)
     t = (xs * ux + ys * uy) * np.float32(2 * np.pi / max(wavelength * unit, 2.0)) + np.float32(phase)
     d = np.sin(t) * np.float32(amplitude * unit)
-    return _to_img(_remap(arr, xs - uy * d, ys + ux * d))
+    return xs - uy * d, ys + ux * d
+
+
+def _ripple_ids(ids, rng, unit, amplitude, wavelength, angle):
+    h, w = ids.shape
+    phase = rng.uniform(0, 2 * np.pi)
+    return _remap_ids(ids, *_coords(_ripple_coords, w, h, phase, unit, amplitude, wavelength, angle, keep=True))
+
+
+@register_effect("ripple", SCOPE_GLOBAL, move_ids=_ripple_ids)
+def ripple(img, rng, unit, amplitude=14.0, wavelength=140.0, angle=0.0):
+    """Волнистая рябь: синусоидальное смещение пикселей поперёк направления angle (градусы)."""
+    arr = np.asarray(img, dtype=np.float32)
+    phase = rng.uniform(0, 2 * np.pi)
+    return _to_img(_remap(arr, *_coords(_ripple_coords, *img.size, phase, unit, amplitude, wavelength, angle)))
 
 
 @register_effect("halftone", SCOPE_GLOBAL)
